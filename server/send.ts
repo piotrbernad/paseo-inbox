@@ -88,15 +88,14 @@ export function header(
   return `${first}\n${replyHint({ id, from, to }, config.people)}`;
 }
 
-// `via`: whether the recipient was found by its session id or by its role.
-export async function resolveRecipient(directory: Directory, to: Recipient): Promise<{ located: Located; via: "role" | "agent" }> {
-  if (to.kind === "role") return { located: await directory.findRole(to.role), via: "role" };
+export async function resolveRecipient(directory: Directory, to: Recipient): Promise<Located> {
+  if (to.kind === "role") return directory.findRole(to.role);
   const { party } = to;
   if (party.agentId !== null) {
     const found = await directory.findAgent(party.agentId, party.host);
-    if (found) return { located: found, via: "agent" };
+    if (found) return found;
   }
-  if (party.role !== null) return { located: await directory.findRole(party.role), via: "role" };
+  if (party.role !== null) return directory.findRole(party.role);
   throw new Error(`Agent ${party.agentId} is gone and has no role to look up.`);
 }
 
@@ -106,7 +105,7 @@ type Deps = { config: Config; directory: Directory; store: Store | null; now?: (
 // its recipient's chat. `store: null` delivers without recording.
 export async function send(deps: Deps, input: SendInput): Promise<Sent> {
   const now = deps.now?.() ?? new Date();
-  const { located, via } = await resolveRecipient(deps.directory, input.to);
+  const located = await resolveRecipient(deps.directory, input.to);
   const to = await deps.directory.party(located);
   const id = deps.store ? newMessageId(input.from, now) : null;
   const mode = deliveryMode({
@@ -136,7 +135,6 @@ export async function send(deps: Deps, input: SendInput): Promise<Sent> {
     body: input.body,
     question: null,
     wake: input.wake,
-    via,
     read,
   });
   if (mode === "message") {
@@ -163,7 +161,7 @@ export async function deliverAnswer(
   if (question.from.kind !== "agent") {
     throw new Error("The question was asked by a person, so there is no agent to deliver the answer to.");
   }
-  const { located } = await resolveRecipient(deps.directory, { kind: "party", party: question.from });
+  const located = await resolveRecipient(deps.directory, { kind: "party", party: question.from });
   const mode = deliveryMode({
     hookHost: deps.config.hookHosts.includes(located.host),
     recorded: true,

@@ -96,10 +96,6 @@ export const AgentMessageSchema = z.object({
   question: z.null(),
   // false (`send --fyi`): never wake an idle recipient; its hook mentions the message at its next turn.
   wake: z.boolean().default(true),
-  // How the sender named the recipient. "agent" (`send agent:<id>`): only that session reads it.
-  // "role": any session with the role on the recipient's host reads it, so a successor picks up
-  // what an archived predecessor left unread. Older messages have no field and count as "role".
-  via: z.enum(["role", "agent"]).default("role"),
   read: ReadSchema.nullable(),
 });
 export type AgentMessage = z.infer<typeof AgentMessageSchema>;

@@ -498,7 +498,9 @@ async function sender(fromArg: string | undefined, ctx: Ctx, opts: { allowPerson
   const agentId = io.env.PASEO_AGENT_ID?.trim() || null;
   const self = agentId ? await directory.self(agentId).catch(() => null) : null;
   const known = self ? await directory.party(self) : null;
-  const role = fromArg ?? known?.role ?? null;
+  // --from naming this session's own label keeps what party() made of it: null when the role is shared.
+  const ownLabel = self?.agent.labels?.[config.roleLabel]?.trim();
+  const role = known !== null && fromArg === ownLabel ? known.role : (fromArg ?? known?.role ?? null);
   if (role === null && agentId === null) {
     throw new UsageError("Pass --from ROLE, or run inside a Paseo agent (PASEO_AGENT_ID).");
   }
