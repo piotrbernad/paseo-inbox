@@ -36,6 +36,7 @@ export function paseoConnect(): Connect {
     appVersion: string;
   };
   let modules: Promise<Modules> | null = null;
+  let legacy: Promise<(endpoint: string) => Promise<HostClient>> | null = null;
   return async (endpoint) => {
     modules ??= (async () => {
       const resources = paseoResources();
@@ -52,7 +53,23 @@ export function paseoConnect(): Connect {
         appVersion: pkg.version,
       };
     })();
-    const m = await modules;
+    const m = await modules.catch(() => null);
+    if (!m) {
+      legacy ??= (async () => {
+        // Paseo < 0.18: the CLI's own helper, as before. Used only when the public packages are missing.
+        const resources = paseoResources();
+        const client = await import(bundledModule(resources, "@getpaseo/cli/dist/utils/client.js"));
+        const target = await import(bundledModule(resources, "@getpaseo/cli/dist/utils/daemon-target.js"));
+        return (endpoint: string) =>
+          client.connectToDaemon({ target: target.selectDaemonTarget(endpoint === "local" ? {} : { host: endpoint }) }) as Promise<HostClient>;
+      })();
+      try {
+        return await (await legacy)(endpoint);
+      } catch (error) {
+        const message = error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
+        throw new Error(message.split(endpoint).join("<host>"));
+      }
+    }
     const { readFileSync } = await import("node:fs");
     const { join } = await import("node:path");
     const home = m.resolvePaseoHome(process.env);
