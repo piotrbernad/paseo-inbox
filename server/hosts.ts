@@ -26,26 +26,54 @@ export interface HostClient {
 export type Connect = (endpoint: string) => Promise<HostClient>;
 
 export function paseoConnect(): Connect {
-  type CliModules = {
-    connectToDaemon(options: { target: unknown }): Promise<HostClient>;
-    selectDaemonTarget(options: { host?: string }): unknown;
+  // Paseo's public packages (@getpaseo/client/node, @getpaseo/server/daemon-control). The CLI's
+  // internal dist/utils files moved into hashed chunks in Paseo 0.18 and broke the inbox (1.12).
+  type Modules = {
+    createHostClient(host: string, options: Record<string, unknown>): HostClient & { connect(): Promise<void> };
+    resolvePaseoHome(env: NodeJS.ProcessEnv): string;
+    waitForDaemonReady(home: string, options: { timeoutMs: number }): Promise<{ listen: string }>;
+    readLocalCredentialForTarget(home: string, host: string): unknown;
+    appVersion: string;
   };
-  let modules: Promise<CliModules> | null = null;
+  let modules: Promise<Modules> | null = null;
   return async (endpoint) => {
     modules ??= (async () => {
       const resources = paseoResources();
-      const client = await import(bundledModule(resources, "@getpaseo/cli/dist/utils/client.js"));
-      const target = await import(bundledModule(resources, "@getpaseo/cli/dist/utils/daemon-target.js"));
-      return { connectToDaemon: client.connectToDaemon, selectDaemonTarget: target.selectDaemonTarget };
+      const client = await import(bundledModule(resources, "@getpaseo/client/dist/node/index.js"));
+      const daemon = await import(bundledModule(resources, "@getpaseo/server/dist/server/server/daemon-instance.js"));
+      const { readFileSync } = await import("node:fs");
+      const { fileURLToPath } = await import("node:url");
+      const pkg = JSON.parse(readFileSync(fileURLToPath(bundledModule(resources, "@getpaseo/client/package.json")), "utf8"));
+      return {
+        createHostClient: client.createHostClient,
+        resolvePaseoHome: daemon.resolvePaseoHome,
+        waitForDaemonReady: daemon.waitForDaemonReady,
+        readLocalCredentialForTarget: daemon.readLocalCredentialForTarget,
+        appVersion: pkg.version,
+      };
     })();
-    const { connectToDaemon, selectDaemonTarget } = await modules;
-    const target = selectDaemonTarget(endpoint === "local" ? {} : { host: endpoint });
+    const m = await modules;
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const home = m.resolvePaseoHome(process.env);
+    let clientId = "paseo-inbox";
     try {
-      return await connectToDaemon({ target });
+      clientId = readFileSync(join(home, "cli-client-id"), "utf8").trim() || clientId;
+    } catch {}
+    try {
+      const options: Record<string, unknown> = { clientId, clientType: "cli", appVersion: m.appVersion, connectTimeoutMs: 15000, reconnect: { enabled: false } };
+      let host = endpoint;
+      if (endpoint === "local") {
+        host = (await m.waitForDaemonReady(home, { timeoutMs: 15000 })).listen;
+        options.localCredential = () => m.readLocalCredentialForTarget(home, host) ?? undefined;
+      }
+      const client = m.createHostClient(host, options);
+      await client.connect();
+      return client;
     } catch (error) {
-      // The CLI's own errors already redact the pairing link.
+      // Never echo the endpoint: a pairing link is a secret.
       const message = error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
-      throw new Error(message);
+      throw new Error(message.split(endpoint).join("<host>"));
     }
   };
 }
