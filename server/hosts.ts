@@ -103,6 +103,15 @@ function redact(error: unknown, endpoint: string): string {
   return message.split(endpoint).join("<host>");
 }
 
+// A role several live sessions share (e.g. "task") names no one: picking the first would deliver to
+// a session the sender did not mean, so the sender has to name one.
+export class SharedRoleError extends Error {
+  constructor(label: string, role: string, host: string, agents: readonly AgentSnapshot[]) {
+    const ids = agents.map((a) => `agent:${a.id}${a.title ? ` (${a.title})` : ""}`).join(", ");
+    super(`${agents.length} sessions on ${host} have ${label}=${role}; send to one of them by id: ${ids}`);
+  }
+}
+
 // An agent and where it runs: the config host name and that daemon's server id.
 export type Located = { host: string; serverId: string | null; agent: AgentSnapshot };
 
@@ -145,11 +154,29 @@ export function createDirectory(config: Config, connect: Connect) {
     return parent ? roleOf(parent.agent) : null;
   }
 
+  // The live sessions with this role on a host.
+  async function holders(host: string, role: string): Promise<{ serverId: string | null; live: AgentSnapshot[] }> {
+    return on(host, async (client) => {
+      const { entries } = await client.fetchAgents({ filter: { labels: { [config.roleLabel]: role } } });
+      const live = entries.map((e) => e.agent).filter((a) => !a.archivedAt && a.labels?.[config.roleLabel] === role);
+      return { serverId: serverIdOf(client), live };
+    });
+  }
+
+  // A role held by several live sessions on a host (e.g. "task") names none of them, so it is not
+  // recorded: messages, answers and reply hints then go by the session id alone.
+  async function soleRole(agent: AgentSnapshot, host: string): Promise<string | null> {
+    const role = roleOf(agent);
+    if (role === null) return null;
+    const { live } = await holders(host, role).catch(() => ({ live: [agent] }));
+    return live.length > 1 ? null : role;
+  }
+
   async function party(located: Located): Promise<AgentParty> {
     const { agent, host, serverId } = located;
     return {
       kind: "agent",
-      role: roleOf(agent),
+      role: await soleRole(agent, host),
       agentId: agent.id,
       title: agent.title ?? null,
       host,
@@ -166,13 +193,11 @@ export function createDirectory(config: Config, connect: Connect) {
       const unreachable: string[] = [];
       for (const host of hostOrder()) {
         try {
-          const found = await on(host, async (client) => {
-            const { entries } = await client.fetchAgents({ filter: { labels: { [config.roleLabel]: role } } });
-            const agent = entries.map((e) => e.agent).find((a) => !a.archivedAt && a.labels?.[config.roleLabel] === role);
-            return agent ? { host, serverId: serverIdOf(client), agent } : null;
-          });
-          if (found) return found;
+          const { serverId, live } = await holders(host, role);
+          if (live.length > 1) throw new SharedRoleError(config.roleLabel, role, host, live);
+          if (live.length === 1) return { host, serverId, agent: live[0] as AgentSnapshot };
         } catch (error) {
+          if (error instanceof SharedRoleError) throw error;
           unreachable.push(`${host} (${error instanceof Error ? error.message : String(error)})`);
         }
       }

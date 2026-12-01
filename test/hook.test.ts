@@ -204,6 +204,70 @@ test("a new session with the role reads what its archived predecessor left unrea
   }
 });
 
+test("a role two sessions share is not recorded: messages, answers and replies go by session id", async () => {
+  const one: AgentSnapshot = { id: "task-1", title: "Task one", labels: { "team-role": "task" }, status: "running" };
+  const two: AgentSnapshot = { id: "task-2", title: "Task two", labels: { "team-role": "task" }, status: "running" };
+  hosts.agents["host-b"].push(one, two);
+  try {
+    const id = await send("agent:task-1", "Only for task one.");
+    assert.equal((stored(id) as AgentMessage).to.role, null);
+    await cli(configB, asB, ["sync"]);
+    assert.equal(await hook(postToolUse, "task-2"), null);
+    assert.doesNotMatch(await read("task-2"), new RegExp(id));
+    assert.match(await read("task-1"), new RegExp(`\\[${id}\\] from Lead, `));
+    assert.equal(readBy(id), "task-1");
+
+    // Its reply hint names the session, and --from with the shared role does not record it either.
+    const fromTask = await cli(configB, asB, ["send", "--from", "task", "lead", "Done."], { PASEO_AGENT_ID: "task-1" });
+    assert.equal(fromTask.code, 0, fromTask.err);
+    const replyId = fromTask.out.split(" ")[1];
+    const from = (stored(replyId) as AgentMessage).from;
+    assert.equal(from.kind === "agent" ? from.role : "person", null);
+    const toLead = hosts.steered.findLast((s) => s.agentId === "lead-1");
+    assert.match(toLead?.text ?? "", new RegExp(`\\nReply: paseo-inbox send --from lead agent:task-1 --re ${replyId} "…"\\n`));
+
+    // The answer to a question one of them asked reaches only that one.
+    const asked = await cli(configB, asB, ["ask", "--to", "alice", "--title", "Which colour?", "--context", "c"], { PASEO_AGENT_ID: "task-1" });
+    assert.equal(asked.code, 0, asked.err);
+    const qid = asked.out.split("\n")[0];
+    const store = createStore((await loadConfig(configA)).store);
+    const at = new Date().toISOString();
+    await store.update(qid, "answer", (m) =>
+      m.question
+        ? { ...m, question: { ...m.question, state: { kind: "answered", choice: null, text: "Green.", by: "alice", at, delivery: { kind: "delivered", at }, read: null } } }
+        : "x",
+    );
+    await cli(configB, asB, ["sync"]);
+    assert.doesNotMatch(await read("task-2"), new RegExp(qid));
+    assert.match(await read("task-1"), new RegExp(`\\[${qid}\\] answer from Alice, `));
+
+    const shared = await cli(configA, asA, ["send", "--from", "lead", "task", "Which one?"], { PASEO_AGENT_ID: "lead-1" });
+    assert.notEqual(shared.code, 0);
+    assert.match(shared.err, /2 sessions on host-b have team-role=task; send to one of them by id: agent:task-1 \(Task one\), agent:task-2 \(Task two\)/);
+  } finally {
+    hosts.agents["host-b"].splice(-2);
+  }
+});
+
+test("a shared role is judged per host: the sender's host is searched first and an ambiguous one stops the search", async () => {
+  const here: AgentSnapshot = { id: "task-a", title: "Task A", labels: { "team-role": "task" }, status: "idle" };
+  const there = [1, 2].map((n): AgentSnapshot => ({ id: `task-b${n}`, title: `Task B${n}`, labels: { "team-role": "task" }, status: "running" }));
+  hosts.agents["host-a"].push(here);
+  hosts.agents["host-b"].push(...there);
+  try {
+    const id = await send("task", "To the one on my host.");
+    assert.equal((stored(id) as AgentMessage).to.agentId, "task-a");
+    assert.equal((stored(id) as AgentMessage).to.role, "task", "the only task session on host-a keeps its role");
+
+    const fromB = await cli(configB, asB, ["send", "--from", "designer", "task", "Which one?"], { PASEO_AGENT_ID: "designer-1" });
+    assert.notEqual(fromB.code, 0, "two on host-b: refused, even though host-a has one");
+    assert.match(fromB.err, /2 sessions on host-b have team-role=task/);
+  } finally {
+    hosts.agents["host-a"].pop();
+    hosts.agents["host-b"].splice(-2);
+  }
+});
+
 test("show marks a message read for the agent it is for, and for no one else", async () => {
   const id = await send("designer", "Shown, not listed.");
   await cli(configB, asB, ["sync"]);
