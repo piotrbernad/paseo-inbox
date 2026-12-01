@@ -249,6 +249,25 @@ test("a role two sessions share is not recorded: messages, answers and replies g
   }
 });
 
+test("a shared role is judged per host: the sender's host is searched first and an ambiguous one stops the search", async () => {
+  const here: AgentSnapshot = { id: "task-a", title: "Task A", labels: { "team-role": "task" }, status: "idle" };
+  const there = [1, 2].map((n): AgentSnapshot => ({ id: `task-b${n}`, title: `Task B${n}`, labels: { "team-role": "task" }, status: "running" }));
+  hosts.agents["host-a"].push(here);
+  hosts.agents["host-b"].push(...there);
+  try {
+    const id = await send("task", "To the one on my host.");
+    assert.equal((stored(id) as AgentMessage).to.agentId, "task-a");
+    assert.equal((stored(id) as AgentMessage).to.role, "task", "the only task session on host-a keeps its role");
+
+    const fromB = await cli(configB, asB, ["send", "--from", "designer", "task", "Which one?"], { PASEO_AGENT_ID: "designer-1" });
+    assert.notEqual(fromB.code, 0, "two on host-b: refused, even though host-a has one");
+    assert.match(fromB.err, /2 sessions on host-b have team-role=task/);
+  } finally {
+    hosts.agents["host-a"].pop();
+    hosts.agents["host-b"].splice(-2);
+  }
+});
+
 test("show marks a message read for the agent it is for, and for no one else", async () => {
   const id = await send("designer", "Shown, not listed.");
   await cli(configB, asB, ["sync"]);
