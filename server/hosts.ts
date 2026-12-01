@@ -53,7 +53,11 @@ export function paseoConnect(): Connect {
         appVersion: pkg.version,
       };
     })();
-    const m = await modules.catch(() => null);
+    let loadError: unknown = null;
+    const m = await modules.catch((error) => {
+      loadError = error;
+      return null;
+    });
     if (!m) {
       legacy ??= (async () => {
         // Paseo < 0.18: the CLI's own helper, as before. Used only when the public packages are missing.
@@ -66,8 +70,8 @@ export function paseoConnect(): Connect {
       try {
         return await (await legacy)(endpoint);
       } catch (error) {
-        const message = error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
-        throw new Error(message.split(endpoint).join("<host>"));
+        // Neither way worked: report both, the public packages' error first (it is the real cause on 0.18+).
+        throw new Error(`${redact(loadError, endpoint)} (CLI fallback: ${redact(error, endpoint)})`);
       }
     }
     const { readFileSync } = await import("node:fs");
@@ -88,11 +92,15 @@ export function paseoConnect(): Connect {
       await client.connect();
       return client;
     } catch (error) {
-      // Never echo the endpoint: a pairing link is a secret.
-      const message = error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
-      throw new Error(message.split(endpoint).join("<host>"));
+      throw new Error(redact(error, endpoint));
     }
   };
+}
+
+// An error message without the endpoint: a pairing link is a secret.
+function redact(error: unknown, endpoint: string): string {
+  const message = error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
+  return message.split(endpoint).join("<host>");
 }
 
 // An agent and where it runs: the config host name and that daemon's server id.
