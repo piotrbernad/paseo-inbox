@@ -104,6 +104,15 @@ function redact(error: unknown, endpoint: string): string {
 }
 
 // An agent and where it runs: the config host name and that daemon's server id.
+// A role several live sessions share (e.g. "task") names no one: picking the first would deliver to
+// a session the sender did not mean, so the sender has to name one.
+export class SharedRoleError extends Error {
+  constructor(label: string, role: string, host: string, agents: readonly AgentSnapshot[]) {
+    const ids = agents.map((a) => `agent:${a.id}${a.title ? ` (${a.title})` : ""}`).join(", ");
+    super(`${agents.length} sessions on ${host} have ${label}=${role}; send to one of them by id: ${ids}`);
+  }
+}
+
 export type Located = { host: string; serverId: string | null; agent: AgentSnapshot };
 
 const serverIdOf = (client: HostClient) => client.getLastServerInfoMessage()?.serverId ?? null;
@@ -168,11 +177,13 @@ export function createDirectory(config: Config, connect: Connect) {
         try {
           const found = await on(host, async (client) => {
             const { entries } = await client.fetchAgents({ filter: { labels: { [config.roleLabel]: role } } });
-            const agent = entries.map((e) => e.agent).find((a) => !a.archivedAt && a.labels?.[config.roleLabel] === role);
-            return agent ? { host, serverId: serverIdOf(client), agent } : null;
+            const live = entries.map((e) => e.agent).filter((a) => !a.archivedAt && a.labels?.[config.roleLabel] === role);
+            return live.length ? { host, serverId: serverIdOf(client), live } : null;
           });
-          if (found) return found;
+          if (found && found.live.length > 1) throw new SharedRoleError(config.roleLabel, role, found.host, found.live);
+          if (found) return { host: found.host, serverId: found.serverId, agent: found.live[0] as AgentSnapshot };
         } catch (error) {
+          if (error instanceof SharedRoleError) throw error;
           unreachable.push(`${host} (${error instanceof Error ? error.message : String(error)})`);
         }
       }

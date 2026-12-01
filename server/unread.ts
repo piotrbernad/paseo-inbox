@@ -19,18 +19,20 @@ import { stateDir, type Store, writeAtomic } from "./store.ts";
 // The agent reading its inbox: its session, and its role on this host.
 export type Reader = { agentId: string; role: string | null; host: string };
 
-function addressedTo(party: Party, reader: Reader): boolean {
+// `byRole` false: the sender named one session (`agent:<id>`), so other sessions with its role do
+// not read it.
+function addressedTo(party: Party, reader: Reader, byRole: boolean): boolean {
   if (party.kind !== "agent") return false;
   if (party.agentId === reader.agentId) return true;
-  return reader.role !== null && party.role === reader.role && party.host === reader.host;
+  return byRole && reader.role !== null && party.role === reader.role && party.host === reader.host;
 }
 
 // A message for an agent, or the answer to a question an agent asked.
 export type Unread = AgentMessage | (AnsweredQuestion & { from: AgentParty });
 
 function unreadBy(m: Message, reader: Reader): m is Unread {
-  if (m.question === null) return m.read === null && addressedTo(m.to, reader);
-  return isAnswered(m) && m.question.state.read === null && addressedTo(m.from, reader);
+  if (m.question === null) return m.read === null && addressedTo(m.to, reader, m.via === "role");
+  return isAnswered(m) && m.question.state.read === null && addressedTo(m.from, reader, true);
 }
 
 // Messages to this agent (or to its role on its host) and answers to its questions that it has

@@ -204,6 +204,37 @@ test("a new session with the role reads what its archived predecessor left unrea
   }
 });
 
+test("a message sent to one session by id is not read by another session with its role", async () => {
+  const one: AgentSnapshot = { id: "task-1", title: "Task one", labels: { "team-role": "task" }, status: "running" };
+  const two: AgentSnapshot = { id: "task-2", title: "Task two", labels: { "team-role": "task" }, status: "running" };
+  hosts.agents["host-b"].push(one, two);
+  try {
+    const id = await send("agent:task-1", "Only for task one.");
+    assert.equal((stored(id) as AgentMessage).via, "agent");
+    await cli(configB, asB, ["sync"]);
+    assert.equal(await hook(postToolUse, "task-2"), null);
+    assert.doesNotMatch(await read("task-2"), new RegExp(id));
+    assert.match(await read("task-1"), new RegExp(`\\[${id}\\] from Lead, `));
+    assert.equal(readBy(id), "task-1");
+
+    const shared = await cli(configA, asA, ["send", "--from", "lead", "task", "Which one?"], { PASEO_AGENT_ID: "lead-1" });
+    assert.notEqual(shared.code, 0);
+    assert.match(shared.err, /2 sessions on host-b have team-role=task; send to one of them by id: agent:task-1 \(Task one\), agent:task-2 \(Task two\)/);
+  } finally {
+    hosts.agents["host-b"].splice(-2);
+  }
+});
+
+test("a message stored before `via` existed counts as sent to the role", async () => {
+  const id = await send("designer", "Old format.");
+  const legacy = JSON.parse(remoteFile(remote, "inbox", `messages/${id}.json`));
+  assert.equal(legacy.via, "role");
+  delete legacy.via;
+  assert.equal((MessageSchema.parse(legacy) as AgentMessage).via, "role");
+  await cli(configB, asB, ["sync"]);
+  await read("designer-1");
+});
+
 test("show marks a message read for the agent it is for, and for no one else", async () => {
   const id = await send("designer", "Shown, not listed.");
   await cli(configB, asB, ["sync"]);
